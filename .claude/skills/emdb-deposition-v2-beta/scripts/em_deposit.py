@@ -170,7 +170,14 @@ def _sniff_mrc(path: str) -> tuple[str | None, str | None]:
             "header, so it is not a valid map file (truncated download or wrong file?)",
         )
 
-    nx, ny, nz, mode = struct.unpack("<iiii", header[:16])
+    # Byte order comes from the machine stamp at byte 212: MRC2014 writes
+    # 0x44 0x41 (or 0x44 0x44) for little-endian and 0x11 0x11 for
+    # big-endian. Reading every header as little-endian turned valid
+    # big-endian maps into garbage (often negative) dimensions and refused
+    # them. Anything that isn't the big-endian stamp is read little-endian,
+    # which is what nearly every map in practice is.
+    byte_order = ">" if header[212] == 0x11 else "<"
+    nx, ny, nz, mode = struct.unpack(byte_order + "iiii", header[:16])
     has_map_stamp = header[208:212] == b"MAP "
     mode_desc = _MRC_MODES.get(mode, f"unknown mode {mode}")
     summary = (
@@ -275,6 +282,33 @@ def _validate_files_section(files: list[dict]) -> None:
                     fail(f"{ftype_raw} file {path!r} is not a valid MRC/CCP4 map: {problem}")
 
 
+def _registration_mismatch_problem(files: list[dict]) -> str | None:
+    """Return a message if any already-registered entry (it has a file_id)
+    now names a different path or file_type than the one prepare registered
+    under that file_id, else None.
+
+    prepare treats an entry's file_id as "already uploaded to the session"
+    and skips add_file() for it, so editing such an entry's path afterward
+    (say, pointing it at a corrected map) used to be silently ignored:
+    preview showed the new file while submit sent the old one. Entries from
+    before `registered` was recorded carry no record and are not checked."""
+    for entry in files:
+        registered = entry.get("registered")
+        if "file_id" not in entry or not isinstance(registered, dict):
+            continue
+        current = {"path": entry["path"], "file_type": file_type_enum(entry["file_type"]).name}
+        if registered.get("path") != current["path"] or registered.get("file_type") != current["file_type"]:
+            return (
+                f"File entry {current['path']!r} ({current['file_type']}) has file_id "
+                f"{entry['file_id']!r}, but that id was registered for {registered.get('path')!r} "
+                f"({registered.get('file_type')}). The onedep_lib session still holds the old "
+                "file, so submit would send it, not this one. If the deposition has not been "
+                "submitted yet, remove session_id from the manifest and re-run prepare to "
+                "register the files again in a new session."
+            )
+    return None
+
+
 def _validate_manifest(manifest: dict) -> None:
     """Every purely-local check, before any session side effect: a manifest
     that fails here has cost nothing - no deposit_init session on disk, no
@@ -321,6 +355,10 @@ def _validate_manifest(manifest: dict) -> None:
 
     _validate_files_section(manifest["files"])
 
+    problem = _registration_mismatch_problem(manifest["files"])
+    if problem:
+        fail(problem)
+
 
 def cmd_prepare(manifest_path: str) -> None:
     manifest = load_manifest(manifest_path)
@@ -342,6 +380,7 @@ def cmd_prepare(manifest_path: str) -> None:
         # never seen.
         for entry in files:
             entry.pop("file_id", None)
+            entry.pop("registered", None)
         save_manifest(manifest_path, manifest)
 
     exp_type = experiment_type_enum(manifest.get("experiment_type", "EM"))
@@ -369,6 +408,10 @@ def cmd_prepare(manifest_path: str) -> None:
             # recover an existing file_id by path, so it can't stand in here.
             if "file_id" not in entry:
                 entry["file_id"] = dep.add_file(entry["path"], ftype)
+                # Record what this file_id stands for, so a later edit of
+                # the entry's path/file_type is caught instead of silently
+                # keeping the old upload (see _registration_mismatch_problem).
+                entry["registered"] = {"path": entry["path"], "file_type": ftype.name}
                 # Persist after EVERY successful add_file, not once at the
                 # end of the loop: if a later file in the list fails (e.g.
                 # FileNotFoundError), the files that already succeeded must
@@ -541,6 +584,11 @@ def cmd_submit(manifest_path: str, confirm: bool, force: bool) -> None:
     manifest = load_manifest(manifest_path)
     _require_session(manifest)
     require_submission_safety_gates(confirm, "dry-run", manifest, "remote_dep_id", force, kind="deposition")
+    files = manifest.get("files")
+    if isinstance(files, list) and all(isinstance(f, dict) and "path" in f and "file_type" in f for f in files):
+        problem = _registration_mismatch_problem(files)
+        if problem:
+            fail(problem)
 
     config = _build_config()
     _require_auth(config)

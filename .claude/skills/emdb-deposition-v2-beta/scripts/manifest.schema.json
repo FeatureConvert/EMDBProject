@@ -45,6 +45,10 @@
           "path": {"type": "string", "minLength": 1},
           "file_type": {"type": "string", "minLength": 1},
           "file_id": {"type": "string"},
+          "registered": {
+            "type": "object",
+            "description": "Written by prepare next to file_id: the path and file_type that file_id was registered for. prepare, preview and submit refuse an entry whose path or file_type no longer matches."
+          },
           "voxel": {
             "type": "object",
             "description": "Voxel spacing and contour. Sub-field presence and numeric sanity are enforced semantically (only for map-like file types), not here, so this stays a permissive object."
