@@ -366,6 +366,27 @@ def test_submit_writes_placeholder_marker_when_entry_id_unparseable(mock_run, tm
         _submit(json_input, tmp_path, force=False)
 
 
+@patch("subprocess.run")
+def test_successful_resume_without_entry_line_keeps_resume_id(mock_run, tmp_path, monkeypatch, capsys):
+    # A successful --resume prints no "Your entry ID is" line; the marker must
+    # keep the resumed entry's ID and directory, not become a placeholder.
+    monkeypatch.setenv("EMPIAR_API_TOKEN", "tok123")
+    monkeypatch.setenv("EMPIAR_TRANSFER_PASS", "pass123")
+    mock_run.return_value = MagicMock(returncode=0, stdout="upload complete", stderr="")
+
+    json_input = tmp_path / "json_input.json"
+    json_input.write_text(_bundled_example().read_text())
+
+    _submit(json_input, tmp_path, force=False, resume=("12345", "abcde12345"))
+
+    out = json.loads(capsys.readouterr().out)
+    assert out["success"] is True
+    assert not out.get("warning")
+    marker = json.loads(json_input.with_suffix(".submitted.json").read_text())
+    assert marker["entry_id"] == "12345"
+    assert marker["entry_directory"] == "abcde12345"
+
+
 def test_main_converts_uncaught_exception_to_json(tmp_path, monkeypatch, capsys):
     # Reproduces the live-verified bug: a JSON_INPUT file with invalid UTF-8
     # bytes raises UnicodeDecodeError from inside _validate()/load_manifest,

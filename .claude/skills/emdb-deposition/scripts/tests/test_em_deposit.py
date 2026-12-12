@@ -1195,3 +1195,14 @@ def test_preview_does_not_check_session_fields_once_session_id_is_removed(tmp_pa
 
     em_deposit.cmd_preview(str(manifest_path))
     assert json.loads(capsys.readouterr().out)["success"] is True
+
+
+def test_registration_mismatch_ignored_when_manifest_has_no_session_id(tmp_path):
+    # Without a session_id there is no session holding the old file, and the
+    # advice (clear session_id) has already been followed.
+    manifest_path = _registered_manifest(tmp_path)
+    _swap_map_path(manifest_path, tmp_path)
+    manifest = json.loads(manifest_path.read_text())
+    assert em_deposit._registration_mismatch_problem(manifest["files"], manifest)
+    manifest.pop("session_id", None)
+    assert em_deposit._registration_mismatch_problem(manifest["files"], manifest) is None
