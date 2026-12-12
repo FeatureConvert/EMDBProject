@@ -384,3 +384,86 @@ def test_main_converts_uncaught_exception_to_json(tmp_path, monkeypatch, capsys)
     out = json.loads(capsys.readouterr().out)
     assert out["success"] is False
     assert "UnicodeDecodeError" in out["error"]
+
+
+# --- bug hunt 2026-12-12 -----------------------------------------------------
+
+# What empiar-depositor itself prints first on every run: its argparse
+# Namespace, with only --password masked, so the positional API token is in
+# it (empiar_depositor.py main(): "You are performing the deposition into
+# EMPIAR with following args: %s" % args_clean_pwd).
+_ECHOED_ARGS = (
+    "You are performing the deposition into EMPIAR with following args: "
+    "Namespace(empiar_token='super-secret-token', json_input='json_input.json', data='/data', "
+    "password=None)\n"
+)
+
+
+@patch("subprocess.run")
+def test_submit_redacts_token_echoed_in_wrapped_cli_output(mock_run, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("EMPIAR_API_TOKEN", "super-secret-token")
+    monkeypatch.setenv("EMPIAR_TRANSFER_PASS", "transfer-pass")
+    mock_run.return_value = MagicMock(
+        returncode=0,
+        stdout=_ECHOED_ARGS + "EMPIAR deposition was successfully created. Your entry ID is 12345 "
+        "and unique data directory is abcde12345\nFinished uploading the data.\n",
+        stderr="Traceback ... token super-secret-token rejected\n",
+    )
+
+    _submit(_bundled_example(), tmp_path)
+
+    raw = capsys.readouterr().out
+    assert "super-secret-token" not in raw
+    out = json.loads(raw)
+    assert out["entry_id"] == "12345"
+    assert "***" in out["stdout_tail"]
+
+
+@patch("subprocess.run")
+def test_submit_writes_marker_when_entry_created_but_upload_failed(mock_run, tmp_path, monkeypatch, capsys):
+    # empiar-depositor creates the live entry first, prints its ID, then
+    # uploads; an upload failure exits 1. Before: no marker was written on a
+    # non-zero exit, so simply re-running submit (instead of --resume)
+    # created a SECOND live EMPIAR entry with no --force needed.
+    monkeypatch.setenv("EMPIAR_API_TOKEN", "tok123")
+    monkeypatch.setenv("EMPIAR_TRANSFER_PASS", "pass123")
+    mock_run.return_value = MagicMock(
+        returncode=1,
+        stdout="EMPIAR deposition was successfully created. Your entry ID is 12345 "
+        "and unique data directory is abcde12345\nThe deposition of the entry was not successful.\n",
+        stderr="",
+    )
+    json_input = tmp_path / "json_input.json"
+
+    with pytest.raises(SystemExit) as exc:
+        _submit(_bundled_example(), tmp_path)
+    assert exc.value.code == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["success"] is False
+    assert out["entry_id"] == "12345"
+    assert "--resume 12345 abcde12345" in out["warning"]
+
+    marker = json.loads(json_input.with_suffix(".submitted.json").read_text())
+    assert marker["entry_id"] == "12345"
+    assert marker["returncode"] == 1
+
+    # A plain retry is now blocked instead of creating a duplicate entry.
+    mock_run.reset_mock()
+    with pytest.raises(SystemExit):
+        empiar_deposit.cmd_submit(
+            str(json_input), str(tmp_path), confirm=True, force=False, ascp="/fake/ascp",
+            globus=None, thumbnail=None, resume=None,
+        )
+    mock_run.assert_not_called()
+    assert "--resume" in json.loads(capsys.readouterr().out)["error"]
+
+
+@patch("subprocess.run")
+def test_submit_writes_no_marker_when_nothing_was_created(mock_run, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("EMPIAR_API_TOKEN", "tok123")
+    monkeypatch.setenv("EMPIAR_TRANSFER_PASS", "pass123")
+    mock_run.return_value = MagicMock(returncode=1, stdout="The specified location of the data does not exist\n", stderr="")
+
+    with pytest.raises(SystemExit):
+        _submit(_bundled_example(), tmp_path)
+    assert not (tmp_path / "json_input.submitted.json").exists()

@@ -4,6 +4,41 @@ All notable changes to this project are documented here. Format loosely
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); this project
 is pre-release and not yet versioned.
 
+## [Unreleased] — 2026-12-12 (bug hunt)
+
+### Fixed
+
+- **EMPIAR API token leaked into submit's JSON output.** empiar-depositor
+  prints its whole argument list (token included, only `--password` masked)
+  at the start of every run, and `stdout_tail`/`stderr_tail` relayed that
+  verbatim. The token is now scrubbed from both.
+- **A failed EMPIAR upload could lead to a duplicate live entry.**
+  empiar-depositor creates the entry before uploading, so an upload failure
+  still leaves a real entry; no marker was written on a non-zero exit, so a
+  plain re-run of submit created a second entry without needing `--force`.
+  The marker is now written whenever an entry ID was printed, submit points
+  to `--resume <id> <dir>`, and `list_depositions.py` shows such an entry
+  as "created, upload not finished".
+- **Editing a file path after `prepare` was silently ignored.** An entry
+  that already had a `file_id` skipped `add_file()`, so `preview` showed the
+  new file while `submit` sent the old one. `prepare` now records what each
+  `file_id` was registered as (`registered`), and prepare, preview and
+  submit refuse a mismatch with recovery steps.
+- **Valid big-endian MRC maps were rejected** as having non-positive
+  dimensions: the header sniff always read little-endian. It now honours
+  the MRC2014 machine stamp at byte 212.
+- **Editing email, users, country or experiment_type after `prepare` was
+  silently ignored.** onedep_lib only takes these when a session is created,
+  so a resumed session kept the old values while `preview` showed the new
+  ones. `prepare` now records them (`session_created_with`), and prepare,
+  preview and submit refuse a change with recovery steps.
+- **The same file written two ways passed the duplicate-path check.**
+  `/data/./map.mrc`, a relative path, or a symlink to a file already listed
+  counted as a different file. Paths are now compared after resolving them.
+
+Each fix applies to both `emdb-deposition` and `emdb-deposition-v2-beta`,
+with a test that failed before the fix.
+
 ## [Unreleased] — 2026-09-11 (part 5: read-only EMDB lookups)
 
 Implemented ROADMAP item 3.

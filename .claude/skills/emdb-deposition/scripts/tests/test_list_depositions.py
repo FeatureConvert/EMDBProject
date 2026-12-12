@@ -179,3 +179,21 @@ def test_depositions_dir_that_is_a_file_is_an_error(tmp_path, capsys):
     out = json.loads(capsys.readouterr().out)
     assert out["success"] is False
     assert "not a directory" in out["error"]
+
+
+def test_empiar_entry_with_failed_upload_is_not_reported_as_submitted(tmp_path, capsys):
+    # empiar_deposit.py now writes a marker (with the non-zero returncode)
+    # when the entry was created but the upload failed; the overview must
+    # not call that "submitted".
+    empiar_dir = tmp_path / "protein-d" / "empiar"
+    empiar_dir.mkdir(parents=True)
+    (empiar_dir / "json_input.json").write_text(json.dumps({"title": "test"}))
+    (empiar_dir / "json_input.submitted.json").write_text(
+        json.dumps({"entry_id": "12345", "entry_directory": "abc", "returncode": 1})
+    )
+
+    list_depositions.cmd_list(str(tmp_path))
+    entry = json.loads(capsys.readouterr().out)["depositions"]["protein-d"]["empiar"]["json_inputs"][0]
+    assert entry["entry_id"] == "12345"
+    assert entry["state"] != "submitted"
+    assert "resume" in entry["state"]

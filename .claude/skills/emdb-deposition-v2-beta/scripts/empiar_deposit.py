@@ -235,6 +235,14 @@ def cmd_submit(
         require_confirm(confirm, "validate")
     else:
         prior = load_optional_json(marker_path, label="Submission marker")
+        require_confirm(confirm, "validate")
+        if prior.get("entry_id") and prior.get("returncode", 0) != 0 and not force:
+            fail(
+                f"EMPIAR entry {prior['entry_id']!r} was already created by an earlier submit "
+                "whose upload did not finish. Re-running submit would create a second entry. "
+                f"Continue the same entry with --resume {prior['entry_id']} "
+                f"{prior.get('entry_directory')}, or pass --force if a separate entry is intentional."
+            )
         require_submission_safety_gates(confirm, "validate", prior, "entry_id", force, kind="EMPIAR entry")
 
     token = os.environ.get("EMPIAR_API_TOKEN")
@@ -292,6 +300,12 @@ def cmd_submit(
     # Redact the token before ever printing the command we ran.
     redacted = [a if a != token else "***" for a in argv]
 
+    def _scrub(text: str) -> str:
+        # empiar-depositor echoes its whole argparse Namespace to stdout at
+        # the start of every run, masking only --password - the positional
+        # API token is printed in full. Strip it from anything we relay.
+        return text.replace(token, "***")
+
     try:
         result = subprocess.run(argv, capture_output=True, text=True)
     except FileNotFoundError:
@@ -324,7 +338,19 @@ def cmd_submit(
             "retrying."
         )
 
-    if result.returncode == 0:
+    if result.returncode != 0 and entry_id:
+        # empiar-depositor creates the live entry (and prints its ID)
+        # BEFORE uploading, so a failed upload still leaves a real entry
+        # behind. Record it like a success: without the marker, a plain
+        # re-run of submit would create a second live entry. The documented
+        # way on is --resume against this same entry.
+        warning = (
+            f"The EMPIAR entry {entry_id} was created, but the run did not finish "
+            "(the upload or a later step failed). Do not re-run submit plainly - "
+            f"continue with: submit ... --resume {entry_id} {entry_directory}"
+        )
+
+    if result.returncode == 0 or entry_id:
         # The live EMPIAR entry was already created by this point - a
         # failure persisting the marker must not suppress reporting
         # entry_id/entry_directory, which the user needs regardless.
@@ -353,8 +379,8 @@ def cmd_submit(
             "warning": warning,
             "command": redacted,
             "returncode": result.returncode,
-            "stdout_tail": result.stdout[-4000:],
-            "stderr_tail": result.stderr[-4000:],
+            "stdout_tail": _scrub(result.stdout)[-4000:],
+            "stderr_tail": _scrub(result.stderr)[-4000:],
         }
     )
     if result.returncode != 0:

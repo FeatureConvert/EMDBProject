@@ -103,7 +103,14 @@ def _empiar_entry(json_input: Path | None, marker: Path) -> dict:
         marker_data = _read_json_object(marker) if marker.exists() else {}
     except ValueError as exc:
         return {**entry, "state": "error", "error": str(exc)}
-    entry["state"] = "submitted" if marker_data.get("entry_id") else "not yet submitted"
+    if not marker_data.get("entry_id"):
+        entry["state"] = "not yet submitted"
+    elif marker_data.get("returncode", 0) != 0:
+        # empiar_deposit.py records an entry that was created but whose
+        # upload failed, so it can't be submitted twice by accident.
+        entry["state"] = "created, upload not finished (continue with submit --resume)"
+    else:
+        entry["state"] = "submitted"
     entry["entry_id"] = marker_data.get("entry_id")
     entry["entry_directory"] = marker_data.get("entry_directory")
     entry["submitted_at"] = marker_data.get("submitted_at")
