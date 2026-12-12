@@ -33,6 +33,10 @@
       "description": "Optional. EMD-XXXXX accessions this entry is related to (composite/consensus/focused-refinement workflow). onedep_lib has no cross-referencing API, so these are informational: preview/submit remind you to link them in the OneDep web UI."
     },
     "session_id": {"type": ["string", "null"]},
+    "session_created_with": {
+      "type": "object",
+      "description": "Written by prepare when it creates a session: the email, users, country and experiment_type the session was created with. onedep_lib only takes these at creation, so prepare, preview and submit refuse a manifest whose values have changed since."
+    },
     "remote_dep_id": {"type": ["string", "null"]},
     "site_url": {"type": ["string", "null"]},
     "files": {

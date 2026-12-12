@@ -48,6 +48,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import struct
 import sys
 from pathlib import Path
@@ -247,7 +248,10 @@ def _validate_files_section(files: list[dict]) -> None:
     string `path`/`file_type`, so this only covers: case-insensitive enum
     resolution, duplicate-path detection, voxel completeness/finiteness for
     map-like types, and an MRC/CCP4 header sniff of map files that exist."""
-    seen_paths: dict[str, str] = {}
+    # Keyed by the resolved path, so "/data/./map.mrc", a relative path and
+    # an absolute path to the same file (or a symlink to it) all count as
+    # one file. Comparing the raw strings let those pass as different files.
+    seen_paths: dict[str, tuple[str, str]] = {}
     for entry in files:
         path = entry["path"]
         ftype_raw = entry["file_type"]
@@ -255,15 +259,20 @@ def _validate_files_section(files: list[dict]) -> None:
         # unknown/misspelled file_type must fail before deposit_init runs,
         # not from inside the post-session registration loop.
         ftype = file_type_enum(ftype_raw)
-        if path in seen_paths:
+        key = os.path.normcase(os.path.realpath(path))
+        if key in seen_paths:
+            first_path, first_type = seen_paths[key]
+            same_text = first_path == path
             fail(
                 f"Manifest lists the same file path twice: {path!r} is used for both "
-                f"{seen_paths[path]!r} and {ftype_raw!r}. Each physical file "
+                f"{first_type!r} and {ftype_raw!r}"
+                + ("" if same_text else f" (as {first_path!r} and {path!r}, which are the same file)")
+                + ". Each physical file "
                 "must be registered under exactly one file_type - onedep_lib doesn't "
                 "detect duplicate paths itself, so two entries pointing at the same "
                 "file would silently register as two distinct files."
             )
-        seen_paths[path] = ftype_raw
+        seen_paths[key] = (path, ftype_raw)
         if ftype.name in MAP_LIKE_TYPES:
             # Only map-like files ever have their voxel data read - a "voxel"
             # block on e.g. an ENTRY_IMAGE entry is never used, so don't
@@ -307,6 +316,49 @@ def _registration_mismatch_problem(files: list[dict]) -> str | None:
                 "register the files again in a new session."
             )
     return None
+
+
+# Manifest fields that onedep_lib only takes when a session is first created
+# (deposit_init). Resuming a session never passes them again.
+SESSION_FIELDS = ("email", "users", "country", "experiment_type")
+
+
+def _session_settings(manifest: dict) -> dict:
+    """The deposit_init values for this manifest, in the form prepare records
+    them: country and experiment_type as their resolved enum names, so
+    "UK" and "United Kingdom" compare equal."""
+    return {
+        "email": manifest["email"],
+        "users": list(manifest["users"]),
+        "country": country_enum(manifest["country"]).name,
+        "experiment_type": experiment_type_enum(manifest.get("experiment_type", "EM")).name,
+    }
+
+
+def _session_settings_mismatch_problem(manifest: dict) -> str | None:
+    """Return a message if the manifest's email, users, country or
+    experiment_type differ from the values its session was created with,
+    else None.
+
+    These only reach onedep_lib in deposit_init, so editing them after
+    prepare used to be silently ignored on resume: preview showed the new
+    values while the session (and so submit) kept the old ones. Manifests
+    from before `session_created_with` was recorded are not checked."""
+    recorded = manifest.get("session_created_with")
+    if not manifest.get("session_id") or not isinstance(recorded, dict):
+        return None
+    current = _session_settings(manifest)
+    changed = [f for f in SESSION_FIELDS if f in recorded and recorded[f] != current[f]]
+    if not changed:
+        return None
+    details = "; ".join(f"{f}: session has {recorded[f]!r}, manifest now has {current[f]!r}" for f in changed)
+    return (
+        f"The manifest's {', '.join(changed)} changed after prepare created session "
+        f"{manifest['session_id']!r} ({details}). onedep_lib only takes these when a session "
+        "is created, so the session still holds the old values and submit would send them. "
+        "Change the manifest back, or, if the deposition has not been submitted yet, remove "
+        "session_id from the manifest and re-run prepare to start a new session with the new values."
+    )
 
 
 def _validate_manifest(manifest: dict) -> None:
@@ -359,6 +411,10 @@ def _validate_manifest(manifest: dict) -> None:
     if problem:
         fail(problem)
 
+    problem = _session_settings_mismatch_problem(manifest)
+    if problem:
+        fail(problem)
+
 
 def cmd_prepare(manifest_path: str) -> None:
     manifest = load_manifest(manifest_path)
@@ -370,6 +426,9 @@ def cmd_prepare(manifest_path: str) -> None:
     dep, created = _open_deposition(manifest, config)
     if created:
         manifest["session_id"] = dep.session_id
+        # Record what the session was created with, so a later edit of
+        # these fields is caught (see _session_settings_mismatch_problem).
+        manifest["session_created_with"] = _session_settings(manifest)
         # A fresh session means any file_id values already recorded in the
         # manifest belong to a previous, now-gone session (e.g. a user
         # followed the "session_id no longer exists locally" recovery
@@ -587,6 +646,12 @@ def cmd_submit(manifest_path: str, confirm: bool, force: bool) -> None:
     files = manifest.get("files")
     if isinstance(files, list) and all(isinstance(f, dict) and "path" in f and "file_type" in f for f in files):
         problem = _registration_mismatch_problem(files)
+        if problem:
+            fail(problem)
+    # submit doesn't run the full _validate_manifest, so only check what is
+    # there to compare; a manifest missing these fields fails later anyway.
+    if all(k in manifest for k in ("email", "users", "country")) and isinstance(manifest["users"], list):
+        problem = _session_settings_mismatch_problem(manifest)
         if problem:
             fail(problem)
 

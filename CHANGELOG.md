@@ -27,6 +27,14 @@ is pre-release and not yet versioned.
 - **Valid big-endian MRC maps were rejected** as having non-positive
   dimensions: the header sniff always read little-endian. It now honours
   the MRC2014 machine stamp at byte 212.
+- **Editing email, users, country or experiment_type after `prepare` was
+  silently ignored.** onedep_lib only takes these when a session is created,
+  so a resumed session kept the old values while `preview` showed the new
+  ones. `prepare` now records them (`session_created_with`), and prepare,
+  preview and submit refuse a change with recovery steps.
+- **The same file written two ways passed the duplicate-path check.**
+  `/data/./map.mrc`, a relative path, or a symlink to a file already listed
+  counted as a different file. Paths are now compared after resolving them.
 
 Each fix applies to both `emdb-deposition` and `emdb-deposition-v2-beta`,
 with a test that failed before the fix.

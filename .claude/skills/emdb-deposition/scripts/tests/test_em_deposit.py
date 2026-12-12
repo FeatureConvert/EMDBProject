@@ -1075,3 +1075,123 @@ def test_prepare_accepts_unchanged_registered_entries(mock_resume, mock_config_c
     em_deposit.cmd_prepare(str(manifest_path))
     assert json.loads(capsys.readouterr().out)["success"] is True
     dep.add_file.assert_not_called()
+
+
+@pytest.mark.parametrize("variant", ["dot", "relative"])
+def test_prepare_rejects_the_same_file_written_two_ways(tmp_path, monkeypatch, fails_json, variant):
+    # Duplicate detection compared raw strings, so "/data/./map.mrc" or a
+    # relative path to the same map passed as a second, distinct file.
+    manifest_path = _manifest(tmp_path)
+    manifest = json.loads(manifest_path.read_text())
+    if variant == "dot":
+        manifest["files"][1]["path"] = f"{tmp_path}/./map.mrc"  # pathlib would collapse the "."
+    else:
+        monkeypatch.chdir(tmp_path)
+        manifest["files"][1]["path"] = "map.mrc"
+    manifest_path.write_text(json.dumps(manifest))
+
+    fails_json(lambda: em_deposit.cmd_prepare(str(manifest_path)), "same file path twice", "same file")
+
+
+@patch("onedep_lib.config.DepositConfig")
+@patch("onedep_lib.deposit_init")
+def test_prepare_records_what_the_session_was_created_with(mock_deposit_init, mock_config_cls, tmp_path):
+    mock_config_cls.load.return_value = _fake_config()
+    dep = MagicMock()
+    dep.session_id = "sess-1"
+    dep.add_file.side_effect = ["fid-1", "fid-2", "fid-3", "fid-4"]
+    mock_deposit_init.return_value = dep
+
+    manifest_path = _manifest(tmp_path, country="United Kingdom")
+    em_deposit.cmd_prepare(str(manifest_path))
+
+    saved = json.loads(manifest_path.read_text())
+    assert saved["session_created_with"] == {
+        "email": "depositor@example.org",
+        "users": ["0000-0002-5109-8728"],
+        "country": "UK",
+        "experiment_type": "EM",
+    }
+
+
+def _session_manifest(tmp_path: Path, **changes) -> Path:
+    """A manifest as prepare leaves it (session created and recorded, files
+    registered), then edited with `changes`."""
+    manifest_path = _registered_manifest(tmp_path)
+    manifest = json.loads(manifest_path.read_text())
+    manifest["session_created_with"] = {
+        "email": manifest["email"],
+        "users": manifest["users"],
+        "country": "UK",
+        "experiment_type": "EM",
+    }
+    manifest.update(changes)
+    manifest_path.write_text(json.dumps(manifest))
+    return manifest_path
+
+
+@patch("onedep_lib.config.DepositConfig")
+@patch("onedep_lib.deposit_resume")
+def test_prepare_refuses_session_fields_edited_after_the_session_was_created(
+    mock_resume, mock_config_cls, tmp_path, fails_json
+):
+    # Before: email/users/country/experiment_type only reach onedep_lib in
+    # deposit_init, so an edit after prepare was silently ignored on resume
+    # while preview showed the new value.
+    mock_config_cls.load.return_value = _fake_config()
+    dep = MagicMock()
+    mock_resume.return_value = dep
+    manifest_path = _session_manifest(tmp_path, email="new@example.org")
+
+    fails_json(lambda: em_deposit.cmd_prepare(str(manifest_path)), "email", "new@example.org", "remove session_id")
+    mock_resume.assert_not_called()
+
+
+def test_preview_refuses_session_fields_edited_after_the_session_was_created(tmp_path, fails_json):
+    manifest_path = _session_manifest(tmp_path, country="Germany")
+    fails_json(lambda: em_deposit.cmd_preview(str(manifest_path)), "country", "GERMANY")
+    assert not (tmp_path / "submission_preview.md").exists()
+
+
+@patch("onedep_lib.config.DepositConfig")
+@patch("onedep_lib.deposit_resume")
+def test_submit_refuses_session_fields_edited_after_the_session_was_created(
+    mock_resume, mock_config_cls, tmp_path, fails_json
+):
+    mock_config_cls.load.return_value = _fake_config(authenticated=True)
+    dep = MagicMock()
+    dep.check_required_files.return_value = MagicMock(ok=True)
+    mock_resume.return_value = dep
+    manifest_path = _session_manifest(tmp_path, users=["0000-0002-5109-8728", "0000-0001-5109-3700"])
+
+    fails_json(lambda: em_deposit.cmd_submit(str(manifest_path), confirm=True, force=False), "users")
+    dep.deposit.assert_not_called()
+
+
+@patch("onedep_lib.config.DepositConfig")
+@patch("onedep_lib.deposit_resume")
+def test_prepare_accepts_session_fields_that_resolve_to_the_recorded_values(
+    mock_resume, mock_config_cls, tmp_path, capsys
+):
+    # "United Kingdom" and "UK" are the same Country, and an omitted
+    # experiment_type is EM: neither is a change.
+    mock_config_cls.load.return_value = _fake_config()
+    dep = MagicMock()
+    dep.session_id = "sess-existing"
+    mock_resume.return_value = dep
+    manifest_path = _session_manifest(tmp_path, country="United Kingdom")
+
+    em_deposit.cmd_prepare(str(manifest_path))
+    assert json.loads(capsys.readouterr().out)["success"] is True
+
+
+def test_preview_does_not_check_session_fields_once_session_id_is_removed(tmp_path, capsys):
+    # The recovery step: dropping session_id means prepare will create a
+    # new session with the new values, so nothing is stale any more.
+    manifest_path = _session_manifest(tmp_path, email="new@example.org")
+    manifest = json.loads(manifest_path.read_text())
+    del manifest["session_id"]
+    manifest_path.write_text(json.dumps(manifest))
+
+    em_deposit.cmd_preview(str(manifest_path))
+    assert json.loads(capsys.readouterr().out)["success"] is True
