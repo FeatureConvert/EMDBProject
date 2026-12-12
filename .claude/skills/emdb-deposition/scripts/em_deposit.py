@@ -291,7 +291,7 @@ def _validate_files_section(files: list[dict]) -> None:
                     fail(f"{ftype_raw} file {path!r} is not a valid MRC/CCP4 map: {problem}")
 
 
-def _registration_mismatch_problem(files: list[dict]) -> str | None:
+def _registration_mismatch_problem(files: list[dict], manifest: dict) -> str | None:
     """Return a message if any already-registered entry (it has a file_id)
     now names a different path or file_type than the one prepare registered
     under that file_id, else None.
@@ -300,7 +300,12 @@ def _registration_mismatch_problem(files: list[dict]) -> str | None:
     and skips add_file() for it, so editing such an entry's path afterward
     (say, pointing it at a corrected map) used to be silently ignored:
     preview showed the new file while submit sent the old one. Entries from
-    before `registered` was recorded carry no record and are not checked."""
+    before `registered` was recorded carry no record and are not checked.
+
+    A manifest with no session_id has no live session to be out of step with
+    (the advice below is to clear it), so nothing is reported then."""
+    if not manifest.get("session_id"):
+        return None
     for entry in files:
         registered = entry.get("registered")
         if "file_id" not in entry or not isinstance(registered, dict):
@@ -407,7 +412,7 @@ def _validate_manifest(manifest: dict) -> None:
 
     _validate_files_section(manifest["files"])
 
-    problem = _registration_mismatch_problem(manifest["files"])
+    problem = _registration_mismatch_problem(manifest["files"], manifest)
     if problem:
         fail(problem)
 
@@ -645,7 +650,7 @@ def cmd_submit(manifest_path: str, confirm: bool, force: bool) -> None:
     require_submission_safety_gates(confirm, "dry-run", manifest, "remote_dep_id", force, kind="deposition")
     files = manifest.get("files")
     if isinstance(files, list) and all(isinstance(f, dict) and "path" in f and "file_type" in f for f in files):
-        problem = _registration_mismatch_problem(files)
+        problem = _registration_mismatch_problem(files, manifest)
         if problem:
             fail(problem)
     # submit doesn't run the full _validate_manifest, so only check what is

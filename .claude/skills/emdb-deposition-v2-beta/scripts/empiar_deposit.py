@@ -321,6 +321,11 @@ def cmd_submit(
     match = _ENTRY_ID_RE.search(result.stdout)
     if match:
         entry_id, entry_directory = match.group(1), match.group(2)
+    elif result.returncode == 0 and resume:
+        # A successful --resume prints no new entry ID line: the entry is the
+        # one being resumed, so keep its ID and directory rather than
+        # overwriting the marker with a placeholder.
+        entry_id, entry_directory = resume[0], resume[1]
     elif result.returncode == 0:
         # returncode 0 but we couldn't parse an entry_id (empiar-depositor
         # changed its stdout wording, or something equally unexpected) -
