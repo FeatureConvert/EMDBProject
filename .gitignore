@@ -17,3 +17,17 @@ depositions/
 # Claude Code harness session state - not project content
 .claude/scheduled_tasks.lock
 .claude/worktrees/
+
+# Editor, secrets, logs, build output
+.vscode/
+.idea/
+*.swp
+.env
+.env.*
+*.p8
+*.pem
+*.key
+*.log
+build/
+dist/
+.pytest_cache/
